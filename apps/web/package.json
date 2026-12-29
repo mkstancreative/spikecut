@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently -k -n web,api,monitor,worker,live -c green,cyan,magenta,yellow,red \"vite\" \"npm:dev:api\" \"npm:dev:monitor\" \"npm:dev:worker\" \"npm:dev:live\"",
+    "dev:app": "concurrently -k -n web,api -c green,cyan \"vite\" \"npm:dev:api\"",
     "dev:web": "vite",
     "dev:api": "tsx watch --include .env.local --env-file-if-exists=.env.local server/dev.ts",
     "build": "tsc -b && vite build",

@@ -21,7 +21,15 @@ export type Moment = {
   score: number
   title: string | null
   transcript: string | null
-  signals: { hooks?: string[]; loudness?: number; pace?: number; ai?: { score: number; why: string }; whole?: boolean }
+  signals: {
+    hooks?: string[]
+    loudness?: number
+    pace?: number
+    ai?: { score: number; why: string }
+    whole?: boolean
+    preview?: { path: string; start: number; end: number } // a short MP4 of the moment with footage either side
+    original?: { start: number; end: number } // the range SpikeCut picked, kept once someone trims it
+  }
   status: 'detected' | 'queued' | 'rendering' | 'rendered' | 'failed'
 }
 
@@ -155,6 +163,11 @@ export function useClipActions() {
     stopAnalyze: useMutation({ mutationFn: (streamId: string) => api(`/streams/${streamId}/analyze/stop`, { method: 'POST' }), onSuccess: refresh }),
     render: useMutation({ mutationFn: (momentId: string) => api(`/moments/${momentId}/render`, { method: 'POST' }), onSuccess: refresh }),
     deleteClip: useMutation({ mutationFn: (clipId: string) => api(`/clips/${clipId}`, { method: 'DELETE' }), onSuccess: refresh }),
+    trim: useMutation({
+      mutationFn: ({ momentId, start, end }: { momentId: string; start: number; end: number }) =>
+        api(`/moments/${momentId}/trim`, { method: 'PATCH', body: { start, end } }),
+      onSuccess: () => queryClient.invalidateQueries({ queryKey: ['moments'] }),
+    }),
     dismissMoment: useMutation({ mutationFn: (momentId: string) => api(`/moments/${momentId}`, { method: 'DELETE' }), onSuccess: refresh }),
     clearMoments: useMutation({
       mutationFn: (streamId: string) => api<{ removed: number }>(`/streams/${streamId}/moments`, { method: 'DELETE' }),

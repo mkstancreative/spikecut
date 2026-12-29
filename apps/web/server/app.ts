@@ -12,6 +12,8 @@ import {
   workspaceForCustomer,
 } from './billing.js'
 import { queueRender } from './clips.js'
+import { PREVIEW_PAD, removePreviews, type Preview } from './worker/preview.js'
+import { TRIM_MAX_SECONDS, TRIM_MIN_SECONDS } from '../src/lib/trim.js'
 import { addCreator, refreshCreators, removeCreator, type CreatorRow } from './creators.js'
 import { serverEnv } from './env.js'
 import { PlatformError } from './platforms/index.js'
@@ -266,6 +268,51 @@ app.post('/moments/:id/render', async (c) => {
 
   await queueRender(moment.workspace_id, moment.id)
   return c.json({ ok: true })
+})
+
+// Change a moment's start/end before it's rendered (free — credits are only spent on the render).
+// The new range must stay inside the footage its preview covers.
+app.patch('/moments/:id/trim', async (c) => {
+  const user = await requireUser(c)
+  const body = await c.req.json<{ start?: unknown; end?: unknown }>().catch(() => ({}) as { start?: unknown; end?: unknown })
+  const start = Number(body.start)
+  const end = Number(body.end)
+  if (!Number.isFinite(start) || !Number.isFinite(end)) throw new BillingError('Send a start and end in seconds')
+
+  const db = supabaseAdmin()
+  const { data: moment, error } = await db
+    .from('moments')
+    .select('id, workspace_id, status, start_seconds, end_seconds, signals')
+    .eq('id', c.req.param('id'))
+    .maybeSingle()
+  if (error) throw error
+  if (!moment) throw new BillingError('Moment not found', 404)
+  await requireMember(user.id, moment.workspace_id)
+  if (!['detected', 'failed'].includes(moment.status)) throw new BillingError('This moment is already a clip', 409)
+
+  const signals = (moment.signals ?? {}) as { preview?: Preview; original?: { start: number; end: number } }
+  const original = signals.original ?? { start: Number(moment.start_seconds), end: Number(moment.end_seconds) }
+  const min = signals.preview?.start ?? Math.max(0, original.start - PREVIEW_PAD)
+  const max = signals.preview?.end ?? original.end + PREVIEW_PAD
+  if (start < min - 0.05 || end > max + 0.05) throw new BillingError('Keep the clip inside the preview')
+  const length = end - start
+  if (length < TRIM_MIN_SECONDS) throw new BillingError(`Clips need to be at least ${TRIM_MIN_SECONDS} seconds`)
+  if (length > TRIM_MAX_SECONDS) throw new BillingError(`Clips can be up to ${TRIM_MAX_SECONDS / 60} minutes`)
+
+  const { data: saved, error: saveErr } = await db
+    .from('moments')
+    .update({
+      start_seconds: +Math.max(min, start).toFixed(2),
+      end_seconds: +Math.min(max, end).toFixed(2),
+      signals: { ...signals, original },
+    })
+    .eq('id', moment.id)
+    .in('status', ['detected', 'failed']) // not if a render was queued meanwhile
+    .select('id, start_seconds, end_seconds')
+    .maybeSingle()
+  if (saveErr) throw saveErr
+  if (!saved) throw new BillingError('This moment is already a clip', 409)
+  return c.json(saved)
 })
 
 // ── Animate: the user's own uploads
@@ -559,13 +606,14 @@ app.delete('/clips/:id', async (c) => {
 app.delete('/moments/:id', async (c) => {
   const user = await requireUser(c)
   const db = supabaseAdmin()
-  const { data: moment, error } = await db.from('moments').select('id, workspace_id, status').eq('id', c.req.param('id')).maybeSingle()
+  const { data: moment, error } = await db.from('moments').select('id, workspace_id, status, signals').eq('id', c.req.param('id')).maybeSingle()
   if (error) throw error
   if (!moment) throw new BillingError('Moment not found', 404)
   await requireMember(user.id, moment.workspace_id)
   if (!['detected', 'failed'].includes(moment.status)) throw new BillingError('That moment is already a clip — delete the clip instead', 409)
   const { error: delErr } = await db.from('moments').delete().eq('id', moment.id)
   if (delErr) throw delErr
+  await removePreviews([moment])
   return c.json({ ok: true })
 })
 
@@ -585,8 +633,9 @@ app.delete('/streams/:id/moments', async (c) => {
     .delete()
     .eq('stream_id', stream.id)
     .in('status', ['detected', 'failed'])
-    .select('id')
+    .select('id, signals')
   if (delErr) throw delErr
+  await removePreviews(removed ?? [])
   const { count: kept } = await db.from('moments').select('id', { count: 'exact', head: true }).eq('stream_id', stream.id)
   // With nothing left, reset the video so "Find moments" shows again.
   await db

@@ -12,8 +12,9 @@ import { supabaseAdmin } from '../supabase.js'
 import { mediaDir, tools, ytdlpAuthArgs } from '../worker/config.js'
 import { run } from '../worker/exec.js'
 import { loudness, transcribe } from '../worker/media.js'
+import { makePreview, previewPath, previewWindow, wordsBetween } from '../worker/preview.js'
 import { findMoments } from '../worker/scoring.js'
-import { pickSegments, readSegments, segmentsToWav, sessionDir } from './segments.js'
+import { pickSegments, readSegments, segmentsToVideo, segmentsToWav, sessionDir } from './segments.js'
 
 const TICK_MS = 15_000
 const ANALYZE_EVERY = Number(process.env.LIVE_ANALYZE_SECONDS ?? 120) // seconds of new footage per analysis
@@ -147,20 +148,37 @@ async function analyze(session: Session, final = false) {
     const fresh = found.filter((m) => !(existing ?? []).some((e) => m.start < Number(e.end_seconds) && m.end > Number(e.start_seconds)))
 
     if (fresh.length) {
+      // Previews come from this analysis window's chunks, stitched once (stream copy, no re-encode).
+      const windowVideo = await segmentsToVideo(window, work).catch((e: Error) => {
+        log('preview source failed:', e.message)
+        return null
+      })
+      const rows = []
+      for (const m of fresh) {
+        const id = crypto.randomUUID()
+        const win = previewWindow(m.start, m.end, offset, captured)
+        const path = previewPath(session.workspaceId, id)
+        const ok = windowVideo ? await makePreview(windowVideo, win.start - offset, win.end - offset, work, path) : false
+        rows.push({
+          id,
+          workspace_id: session.workspaceId,
+          stream_id: session.streamId,
+          start_seconds: +m.start.toFixed(2),
+          end_seconds: +m.end.toFixed(2),
+          score: m.score,
+          title: m.title,
+          transcript: m.transcript,
+          signals: {
+            ...m.signals,
+            words: wordsBetween(transcript.words, win.start, win.end),
+            live: { sessionId: session.id },
+            ...(ok && { preview: { path, ...win } }),
+          },
+        })
+      }
       const { data: inserted, error } = await db
         .from('moments')
-        .insert(
-          fresh.map((m) => ({
-            workspace_id: session.workspaceId,
-            stream_id: session.streamId,
-            start_seconds: +m.start.toFixed(2),
-            end_seconds: +m.end.toFixed(2),
-            score: m.score,
-            title: m.title,
-            transcript: m.transcript,
-            signals: { ...m.signals, live: { sessionId: session.id } },
-          })),
-        )
+        .insert(rows)
         .select('id, score')
       if (error) throw error
 

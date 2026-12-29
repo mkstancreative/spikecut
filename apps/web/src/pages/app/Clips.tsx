@@ -1,7 +1,8 @@
-import { Film, Link2, LoaderCircle, Sparkles, Square, Trash2, UploadCloud, Wand2, X } from 'lucide-react'
+import { Film, Link2, LoaderCircle, Scissors, Sparkles, Square, Trash2, UploadCloud, Wand2, X } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { ClipPlayer, JobProgress } from '@/components/app/ClipCard'
+import { MomentTrimmer } from '@/components/app/MomentTrimmer'
 import { ScheduleDialog } from '@/components/app/ScheduleDialog'
 import { EmptyState } from '@/components/app/EmptyState'
 import { PageHeader } from '@/components/layout/AppLayout'
@@ -59,13 +60,18 @@ function MomentRow({
   job?: ActiveJob
 }) {
   const len = Math.round(moment.end_seconds - moment.start_seconds)
+  const [trimming, setTrimming] = useState(false)
+  const editable = moment.status === 'detected' || moment.status === 'failed'
+  const trimmed = !!moment.signals.original
   return (
-    <li className="flex gap-3 rounded-xl bg-ink-850 p-3">
+    <li className="rounded-xl bg-ink-850 p-3">
+    <div className="flex gap-3">
       <ScoreBadge score={moment.score} />
       <div className="min-w-0 flex-1">
         <p className="text-sm font-medium">{moment.title}</p>
         <p className="mt-1 font-mono text-[11px] text-ink-500">
           {formatTimestamp(moment.start_seconds)}–{formatTimestamp(moment.end_seconds)} · {len}s
+          {trimmed && <span className="ml-1.5 text-signal">· trimmed</span>}
         </p>
         {moment.signals.ai?.why && <p className="mt-1.5 text-xs text-ink-300">{moment.signals.ai.why}</p>}
         {!moment.signals.ai && !!moment.signals.hooks?.length && (
@@ -79,8 +85,19 @@ function MomentRow({
         )}
       </div>
       <div className="flex shrink-0 items-center gap-1 self-center">
-        {moment.status === 'detected' || moment.status === 'failed' ? (
+        {editable ? (
           <>
+            {moment.signals.preview ? (
+              <ActionButton
+                size="sm"
+                variant="secondary"
+                onClick={() => setTrimming((t) => !t)}
+                aria-expanded={trimming}
+                title="Watch this moment and adjust where it starts and ends"
+              >
+                <Scissors className="size-3.5" /> <span className="hidden sm:inline">{trimming ? 'Close' : 'Preview & trim'}</span>
+              </ActionButton>
+            ) : null}
             <ActionButton size="sm" onClick={onRender} loading={rendering} disabled={disabled}>
               <Wand2 className="size-3.5" /> {moment.status === 'failed' ? 'Retry' : 'Make clip'}
             </ActionButton>
@@ -96,6 +113,10 @@ function MomentRow({
           </div>
         )}
       </div>
+    </div>
+      {trimming && editable && moment.signals.preview && (
+        <MomentTrimmer moment={moment} onMakeClip={onRender} making={rendering} canMake={!disabled} />
+      )}
     </li>
   )
 }

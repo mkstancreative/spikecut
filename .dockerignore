@@ -1,0 +1,15 @@
+# Keep the worker image's build context small and free of secrets.
+**/node_modules
+**/dist
+**/.venv
+**/__pycache__
+**/.env
+**/.env.*
+!**/.env.example
+.models
+.git
+.vercel
+docs
+logs
+*.log
+.DS_Store

@@ -14,6 +14,7 @@ import { supabaseAdmin } from '../supabase.js'
 import { mediaDir, MAX_SOURCE_SECONDS, tools } from './config.js'
 import { cleanupSources, downloadSource, extractAudio, fetchUpload, loudness, probeDuration, transcribe, type ProgressFn } from './media.js'
 import { cartoonify, failCartoon, type CartoonJob } from './cartoon.js'
+import { makePreview, previewPath, previewWindow, removePreviews, sweepOrphanPreviews, wordsBetween } from './preview.js'
 import { publishDue } from './publisher.js'
 import { renderClip } from './render.js'
 import { findMoments } from './scoring.js'
@@ -105,22 +106,42 @@ async function analyze(job: Job, signal: AbortSignal) {
     const moments = await findMoments(transcript, await loudness(wav), duration, { title: stream.title ?? undefined, signal })
     await ensureJobRunning(job.id)
 
+    // A short preview of each moment (with some footage either side) so it can be watched and trimmed before
+    // anyone spends a credit. Ids are made here so each preview's storage path is known before the rows exist.
+    const rows = []
+    for (const [i, m] of moments.entries()) {
+      await step(92 + (i / Math.max(1, moments.length)) * 7, `Preparing previews · ${i + 1}/${moments.length}`)
+      const id = crypto.randomUUID()
+      const win = previewWindow(m.start, m.end, 0, duration)
+      const path = previewPath(job.workspace_id, id)
+      const ok = await makePreview(source, win.start, win.end, work, path)
+      rows.push({
+        id,
+        workspace_id: job.workspace_id,
+        stream_id: streamId,
+        start_seconds: +m.start.toFixed(2),
+        end_seconds: +m.end.toFixed(2),
+        score: m.score,
+        title: m.title,
+        transcript: m.transcript,
+        signals: {
+          ...m.signals,
+          words: wordsBetween(transcript.words, win.start, win.end),
+          ...(ok && { preview: { path, ...win } }),
+        },
+      })
+    }
+    await ensureJobRunning(job.id)
+
     // Replace previous un-rendered detections; keep anything already turned into a clip.
-    await db.from('moments').delete().eq('stream_id', streamId).in('status', ['detected', 'failed'])
-    if (moments.length) {
-      const { error } = await db.from('moments').insert(
-        moments.map((m) => ({
-          workspace_id: job.workspace_id,
-          stream_id: streamId,
-          start_seconds: +m.start.toFixed(2),
-          end_seconds: +m.end.toFixed(2),
-          score: m.score,
-          title: m.title,
-          transcript: m.transcript,
-          signals: m.signals,
-        })),
-      )
-      if (error) throw error
+    const { data: replaced } = await db.from('moments').delete().eq('stream_id', streamId).in('status', ['detected', 'failed']).select('signals')
+    await removePreviews(replaced ?? [])
+    if (rows.length) {
+      const { error } = await db.from('moments').insert(rows)
+      if (error) {
+        await removePreviews(rows)
+        throw error
+      }
     }
 
     const message = moments.length
@@ -220,7 +241,10 @@ async function render(job: Job) {
         updated_at: new Date().toISOString(),
       })
       .eq('id', clip.id)
-    await db.from('moments').update({ status: 'rendered' }).eq('id', momentId)
+    // The finished clip replaces the preview.
+    const { preview: _preview, ...keptSignals } = moment.signals as Record<string, unknown>
+    await db.from('moments').update({ status: 'rendered', signals: keptSignals }).eq('id', momentId)
+    await removePreviews([moment])
     await progress(job.id, 100, out.face.cx == null ? 'Clip ready (no face found — centred crop)' : 'Clip ready', true)
   } catch (e) {
     await db.from('clips').update({ status: 'failed', error: (e as Error).message.slice(0, 500) }).eq('id', clip.id)
@@ -293,10 +317,15 @@ async function main() {
   console.log(`[worker] ${WORKER_ID} ready · whisper model ${tools.whisperModel.split('/').pop()} · cache ${mediaDir}`)
   await recoverInterrupted()
   let lastCleanup = 0
+  let lastSweep = 0
   for (;;) {
     try {
       if (Date.now() - lastCleanup > 10 * 60 * 1000) {
         await cleanupSources()
+        if (Date.now() - lastSweep > 6 * 60 * 60 * 1000) {
+          lastSweep = Date.now()
+          await sweepOrphanPreviews().catch((e) => console.error('[preview] sweep:', (e as Error).message))
+        }
         lastCleanup = Date.now()
       }
       // Scheduled posts go out between clip jobs so a long render never delays them by much.
