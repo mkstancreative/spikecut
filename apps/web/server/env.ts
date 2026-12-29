@@ -1,8 +1,16 @@
 import { parseCurrencies } from '../src/lib/pricing.js'
 
+// Thrown when the server is missing a setting. The API reports these by name (they're listed
+// in .env.example anyway), so a half-configured deploy says what to add instead of failing silently.
+export class MissingEnvError extends Error {
+  constructor(readonly variable: string) {
+    super(`Missing environment variable ${variable} — see apps/web/.env.example`)
+  }
+}
+
 function required(name: string): string {
   const value = process.env[name]?.trim()
-  if (!value) throw new Error(`Missing environment variable ${name} — see apps/web/.env.example`)
+  if (!value) throw new MissingEnvError(name)
   return value
 }
 

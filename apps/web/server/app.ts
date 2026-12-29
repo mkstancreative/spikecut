@@ -15,7 +15,7 @@ import { queueRender } from './clips.js'
 import { PREVIEW_PAD, removePreviews, type Preview } from './worker/preview.js'
 import { TRIM_MAX_SECONDS, TRIM_MIN_SECONDS } from '../src/lib/trim.js'
 import { addCreator, refreshCreators, removeCreator, type CreatorRow } from './creators.js'
-import { serverEnv } from './env.js'
+import { MissingEnvError, serverEnv } from './env.js'
 import { PlatformError } from './platforms/index.js'
 import { paystack, PaystackError, verifyPaystackSignature, type PaystackSubscription, type PaystackTransaction } from './paystack.js'
 import { enabledProviders, saveAccounts, SocialError } from './social/index.js'
@@ -827,6 +827,10 @@ app.post('/paystack/webhook', async (c) => {
 app.onError((err, c) => {
   if (err instanceof BillingError) return c.json({ error: err.message }, err.status)
   if (err instanceof PlatformError || err instanceof SocialError) return c.json({ error: err.message }, 400)
+  if (err instanceof MissingEnvError) {
+    console.error('[config]', err.message)
+    return c.json({ error: `The server isn't fully set up yet (missing ${err.variable}). Please try again later.` }, 503)
+  }
   if (err instanceof PaystackError) {
     console.error('[paystack]', err.status, err.message)
     return c.json({ error: `Payment provider error: ${err.message}` }, 502)
