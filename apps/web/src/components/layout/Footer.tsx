@@ -38,7 +38,7 @@ export function Footer() {
           <p>
             © {new Date().getFullYear()} {brand.name}. All rights reserved.
           </p>
-          <p>Source media is processed temporarily and deleted after rendering.</p>
+          <p>Downloaded source footage is deleted within hours of processing.</p>
         </div>
       </div>
     </footer>

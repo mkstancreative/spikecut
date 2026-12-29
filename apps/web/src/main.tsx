@@ -32,6 +32,9 @@ import ResetPassword from '@/pages/auth/ResetPassword'
 import Signup from '@/pages/auth/Signup'
 import AudiencePage from '@/pages/AudiencePage'
 import ComingSoon from '@/pages/ComingSoon'
+import Copyright from '@/pages/legal/Copyright'
+import Privacy from '@/pages/legal/Privacy'
+import Terms from '@/pages/legal/Terms'
 import Home from '@/pages/Home'
 import SectionPage from '@/pages/SectionPage'
 import './index.css'
@@ -43,9 +46,6 @@ const stubs: { path: string; title: string; blurb: string }[] = [
   { path: 'kit', title: 'Starter kit', blurb: 'Templates, caption styles and outreach scripts for new clippers.' },
   { path: 'about', title: 'About SpikeCut', blurb: 'Why we’re building autopilot for clippers.' },
   { path: 'contact', title: 'Contact', blurb: 'Questions, partnerships or support.' },
-  { path: 'privacy', title: 'Privacy policy', blurb: 'How we collect, use and protect your data.' },
-  { path: 'terms', title: 'Terms of service', blurb: 'The rules for using SpikeCut.' },
-  { path: 'copyright', title: 'Copyright & DMCA', blurb: 'How to report content and request creator opt-out.' },
 ]
 
 const upcoming = [
@@ -70,6 +70,9 @@ const router = createBrowserRouter([
       { path: 'pricing', element: <SectionPage><Pricing /><Faq /></SectionPage> },
       { path: 'for-clippers', element: <AudiencePage audience={clippers} /> },
       { path: 'for-creators', element: <AudiencePage audience={creators} /> },
+      { path: 'privacy', element: <Privacy /> },
+      { path: 'terms', element: <Terms /> },
+      { path: 'copyright', element: <Copyright /> },
       ...stubs.map((s) => ({ path: s.path, element: <ComingSoon title={s.title} blurb={s.blurb} /> })),
       { path: '*', element: <ComingSoon title="Page not found" blurb="That link doesn’t go anywhere yet." /> },
     ],

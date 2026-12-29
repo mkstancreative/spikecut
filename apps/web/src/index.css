@@ -60,6 +60,18 @@
   @apply rounded-(--radius-card) border border-white/8 bg-ink-900;
 }
 
+/* Body text for long documents (legal pages). */
+@utility legal-prose {
+  @apply leading-relaxed;
+  & > * + * { @apply mt-4; }
+  & h3 { @apply mt-8 font-display text-lg font-semibold text-ink-100; }
+  & ul { @apply list-disc space-y-2 pl-5 marker:text-ink-500; }
+  & ol { @apply list-decimal space-y-2 pl-5 marker:text-ink-500; }
+  & strong { @apply font-semibold text-ink-100; }
+  & a { @apply text-spike underline-offset-2 hover:underline; }
+  & code { @apply rounded bg-white/6 px-1.5 py-0.5 font-mono text-[0.85em] text-ink-100; }
+}
+
 @utility grid-bg {
   background-image:
     linear-gradient(to right, rgb(255 255 255 / 0.04) 1px, transparent 1px),
