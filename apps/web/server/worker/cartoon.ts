@@ -19,7 +19,7 @@ import { mediaDir, tools } from './config.js'
 import { run } from './exec.js'
 import { falEnabled, falResult, falStatus, falSubmit, LUCY_RESTYLE, type FalRequest } from './fal.js'
 import { colourGrade, drawnLook } from './effects.js'
-import { downloadSource, fetchUpload, probeDuration, probeSize, probeTitle } from './media.js'
+import { downloadSource, fetchUpload, probeDuration, probeSize } from './media.js'
 
 export type CartoonJob = {
   id: string
@@ -121,18 +121,22 @@ export async function cartoonify(job: CartoonJob, progress: Progress) {
     }
     let source: string
     if (fromLink) {
-      // Pasted link: look it up (real title, and a clear error for private/removed posts), then download with yt-dlp.
-      await step(1, 'Looking up the link')
-      const title = await probeTitle(stream.url).catch((e: Error) => {
-        throw new Error(`Couldn’t open that link — it may be private, removed or need a login (${e.message.split('\n').pop()?.slice(0, 160)})`)
+      // Pasted link: one yt-dlp call downloads it and reports the real title along the way.
+      await step(1, 'Downloading the video')
+      source = await downloadSource(
+        stream.url,
+        streamId,
+        (p, detail = '') => progress(job.id, 1 + p * 0.09, `Downloading the video · ${Math.round(p)}%${detail}`),
+        undefined,
+        (title) => {
+          if (stream.platform !== 'link') return
+          stream.title = title
+          db.from('streams').update({ title }).eq('id', streamId).then(({ error }) => error && console.error('[cartoon] title', error.message))
+        },
+      ).catch((e: Error) => {
+        if (e.cause) throw e // already a plain network message
+        throw new Error(`Couldn’t open that link — it may be private, removed or need a login (${e.message.split('ERROR: ').pop()?.slice(0, 160)})`)
       })
-      if (title && stream.platform === 'link') {
-        stream.title = title
-        await db.from('streams').update({ title }).eq('id', streamId)
-      }
-      source = await downloadSource(stream.url, streamId, (p, detail = '') =>
-        progress(job.id, 1 + p * 0.09, `Downloading the video · ${Math.round(p)}%${detail}`),
-      )
     } else {
       await step(1, 'Fetching your video')
       source = await fetchUpload(stream.source_path!, streamId, (p) => progress(job.id, 1 + p * 0.09, `Fetching your video · ${Math.round(p)}%`))

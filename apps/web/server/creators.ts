@@ -1,6 +1,6 @@
 import { BillingError } from './billing.js'
 import { getEntitlements } from './entitlements.js'
-import { enabledPlatforms, fetchRecent, perWorkspace, resolveChannel, type Platform, type StreamSnapshot } from './platforms/index.js'
+import { enabledPlatforms, fetchRecent, perWorkspace, PlatformError, resolveChannel, type Platform, type StreamSnapshot } from './platforms/index.js'
 import { supabaseAdmin } from './supabase.js'
 
 export type CreatorRow = {
@@ -54,6 +54,27 @@ export async function addCreator(workspaceId: string, input: string) {
   return data
 }
 
+// A network blip only shows on the creator once checks have kept failing for this long.
+const TRANSIENT_GRACE_MS = 15 * 60 * 1000
+
+/**
+ * A failed check. Real errors show straight away. Network blips leave last_checked_at at the last good check
+ * (so "Checked … ago" stays honest) and only surface once nothing has worked for TRANSIENT_GRACE_MS.
+ */
+async function recordFailure(group: CreatorRow[], error: unknown, checkedAt: string) {
+  const db = supabaseAdmin()
+  const message = (error as Error).message
+  const ids = group.map((c) => c.id)
+  if (!(error instanceof PlatformError && error.transient)) {
+    await db.from('creators').update({ last_checked_at: checkedAt, last_error: message }).in('id', ids)
+    return
+  }
+  const { data } = await db.from('creators').select('id, last_checked_at, created_at').in('id', ids)
+  const cutoff = Date.now() - TRANSIENT_GRACE_MS
+  const stale = (data ?? []).filter((c) => new Date(c.last_checked_at ?? c.created_at).getTime() < cutoff).map((c) => c.id)
+  if (stale.length) await db.from('creators').update({ last_error: message }).in('id', stale)
+}
+
 export async function removeCreator(workspaceId: string, creatorId: string) {
   const { error } = await supabaseAdmin().from('creators').delete().eq('id', creatorId).eq('workspace_id', workspaceId)
   if (error) throw error
@@ -77,9 +98,8 @@ export async function refreshCreators(creators: CreatorRow[]) {
     try {
       snapshots = await fetchRecent(platform, [...new Set(group.map((c) => c.channel_id))], workspaceId)
     } catch (e) {
-      const message = (e as Error).message
-      console.error(`[monitor] ${platform}:`, message)
-      await db.from('creators').update({ last_checked_at: checkedAt, last_error: message }).in('id', group.map((c) => c.id))
+      console.error(`[monitor] ${platform}:`, (e as Error).message)
+      await recordFailure(group, e, checkedAt)
       continue
     }
 

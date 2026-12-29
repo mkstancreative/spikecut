@@ -42,6 +42,18 @@ export function ytdlpAuthArgs(): string[] {
   return []
 }
 
+// Slow or flaky connections (TikTok especially) answer in 10–20 s and drop requests, which trips yt-dlp's 20 s
+// default. Wait longer per request, but retry only a few times so a dead connection fails in minutes, not ten.
+export const ytdlpNetworkArgs = ['--socket-timeout', '45', '--retries', '3', '--fragment-retries', '3', '--extractor-retries', '3']
+
+/** Turn yt-dlp's network failures into one plain message; other errors pass through unchanged. */
+export function friendlyYtdlpError(e: Error, site = 'The video site'): Error {
+  if (/timed out|timeout|Failed to resolve|TransportError|Connection(Error| reset| aborted)|Giving up after/i.test(e.message)) {
+    return new Error(`${site} didn’t respond in time — check your connection and press Retry`, { cause: e })
+  }
+  return e
+}
+
 // Source videos are cached briefly so several clips can be cut from one download, then deleted.
 export const mediaDir = process.env.MEDIA_CACHE_DIR?.trim() || join(tmpdir(), 'spikecut-media')
 export const SOURCE_TTL_MS = 6 * 60 * 60 * 1000

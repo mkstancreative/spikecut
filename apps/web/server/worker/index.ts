@@ -12,7 +12,7 @@ import { refundCredits } from '../clips.js'
 import { pickSegments, readSegments, segmentsToVideo, sessionDir } from '../live/segments.js'
 import { supabaseAdmin } from '../supabase.js'
 import { mediaDir, MAX_SOURCE_SECONDS, tools } from './config.js'
-import { cleanupSources, downloadSource, extractAudio, fetchUpload, loudness, probeDuration, probeTitle, transcribe, type ProgressFn } from './media.js'
+import { cleanupSources, downloadSource, extractAudio, fetchUpload, loudness, probeDuration, transcribe, type ProgressFn } from './media.js'
 import { cartoonify, failCartoon, type CartoonJob } from './cartoon.js'
 import { publishDue } from './publisher.js'
 import { renderClip } from './render.js'
@@ -46,8 +46,15 @@ async function setStream(streamId: string, analysis_status: string, analysis_mes
 // ── Analyze
 
 /** The video file: from the uploads bucket for your own files, otherwise downloaded with yt-dlp. */
-function getSource(stream: { id: string; url: string; source_path: string | null }, onProgress: ProgressFn, signal?: AbortSignal) {
-  return stream.source_path ? fetchUpload(stream.source_path, stream.id, onProgress) : downloadSource(stream.url, stream.id, onProgress, signal)
+function getSource(
+  stream: { id: string; url: string; source_path: string | null },
+  onProgress: ProgressFn,
+  signal?: AbortSignal,
+  onTitle?: (title: string) => void,
+) {
+  return stream.source_path
+    ? fetchUpload(stream.source_path, stream.id, onProgress)
+    : downloadSource(stream.url, stream.id, onProgress, signal, onTitle)
 }
 
 async function analyze(job: Job, signal: AbortSignal) {
@@ -66,19 +73,19 @@ async function analyze(job: Job, signal: AbortSignal) {
 
     // Overall bar: download 0–30 · audio 30–35 · transcribe 35–85 · scoring 85–100
     await step(1, 'Downloading video · 0%')
+    // A pasted link starts with a placeholder title; yt-dlp reports the post's real one during the download.
+    let linkTitle: string | null = null
     const source = await getSource(stream, (p, detail = '') => {
       const message = `Downloading video · ${Math.round(p)}%${detail}`
       progress(job.id, 1 + p * 0.29, message)
       setStream(streamId, 'running', message)
-    }, signal)
+    }, signal, (title) => {
+      linkTitle = title
+    })
     await ensureJobRunning(job.id)
-    // A pasted link starts with a placeholder title — swap in the post's real one.
-    if (stream.platform === 'link') {
-      const title = await probeTitle(stream.url).catch(() => null)
-      if (title) {
-        stream.title = title
-        await db.from('streams').update({ title }).eq('id', streamId)
-      }
+    if (stream.platform === 'link' && linkTitle) {
+      stream.title = linkTitle
+      await db.from('streams').update({ title: linkTitle }).eq('id', streamId)
     }
     const duration = await probeDuration(source)
     if (duration > MAX_SOURCE_SECONDS) throw new Error(`Video is longer than ${Math.round(MAX_SOURCE_SECONDS / 3600)}h`)

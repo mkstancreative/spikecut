@@ -1,5 +1,5 @@
 import { run } from '../worker/exec.js'
-import { tools, ytdlpAuthArgs } from '../worker/config.js'
+import { tools, ytdlpAuthArgs, ytdlpNetworkArgs } from '../worker/config.js'
 import { PlatformError, type ResolvedChannel, type StreamSnapshot } from './types.js'
 
 // TikTok has no public API for other people's videos, so profiles are read with yt-dlp (needs the binary on this host).
@@ -28,12 +28,18 @@ type Entry = {
 }
 type Profile = { id: string; entries?: Entry[] }
 
+
 async function list(target: string, limit: number): Promise<Profile> {
-  const out = await run(tools.ytdlp, [...ytdlpAuthArgs(), '--flat-playlist', '--playlist-end', String(limit), '-J', '--no-warnings', target], {
-    signal: AbortSignal.timeout(90_000),
-  }).catch((e: Error) => {
+  const out = await run(
+    tools.ytdlp,
+    [...ytdlpAuthArgs(), ...ytdlpNetworkArgs, '--flat-playlist', '--playlist-end', String(limit), '-J', '--no-warnings', target],
+    { signal: AbortSignal.timeout(180_000) },
+  ).catch((e: Error) => {
     if (/ENOENT/.test(e.message)) throw new PlatformError('TikTok watching needs yt-dlp on the server')
-    throw new PlatformError(`TikTok: ${e.message.split('ERROR: ').at(-1)?.slice(0, 200) ?? 'lookup failed'}`)
+    if (/timed out|timeout|cancelled|Failed to resolve|TransportError|Connection(Error| reset| aborted)/i.test(e.message)) {
+      throw new PlatformError('TikTok isn’t responding — we’ll keep trying', { cause: e, transient: true })
+    }
+    throw new PlatformError(`TikTok: ${e.message.split('ERROR: ').at(-1)?.slice(0, 200) ?? 'lookup failed'}`, { cause: e })
   })
   return JSON.parse(out) as Profile
 }
@@ -48,7 +54,7 @@ export async function resolveTikTok(input: string): Promise<ResolvedChannel> {
   let profile: Profile | undefined
   for (let attempt = 0; !profile; attempt++) {
     profile = await list(`https://www.tiktok.com/@${username}`, 1).catch(async (e) => {
-      if (attempt >= 3) throw new PlatformError(`TikTok: couldn’t look up @${username} — check the link and that the profile is public`, { cause: e })
+      if (attempt >= 1) throw new PlatformError(`TikTok: couldn’t look up @${username} — check the link and that the profile is public`, { cause: e })
       await new Promise((r) => setTimeout(r, 1500))
       return undefined
     })
@@ -71,10 +77,14 @@ export async function fetchTikTok(userIds: string[], perChannel = 12): Promise<M
   for (let i = 0; i < userIds.length; i += 3) {
     await Promise.all(
       userIds.slice(i, i + 3).map(async (id) => {
-        const profile = await list(`tiktokuser:${id}`, perChannel).catch((e: Error) => {
-          console.error('[monitor] tiktok', id, e.message)
-          errors.push(e)
-        })
+        // TikTok drops roughly one request in three from some networks; one immediate retry absorbs most of them.
+        const fetchOnce = () => list(`tiktokuser:${id}`, perChannel)
+        const profile = await fetchOnce()
+          .catch((e) => (e instanceof PlatformError && e.transient ? fetchOnce() : Promise.reject(e)))
+          .catch((e: Error) => {
+            console.error('[monitor] tiktok', id, e.message)
+            errors.push(e)
+          })
         if (!profile) return
         const { entries = [] } = profile
         result.set(

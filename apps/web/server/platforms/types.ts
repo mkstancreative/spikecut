@@ -23,4 +23,11 @@ export type StreamSnapshot = {
   publishedAt: string | null
 }
 
-export class PlatformError extends Error {}
+export class PlatformError extends Error {
+  /** A network blip (timeout, dropped connection) rather than a real problem with the creator — worth retrying. */
+  readonly transient: boolean
+  constructor(message: string, options?: ErrorOptions & { transient?: boolean }) {
+    super(message, options)
+    this.transient = options?.transient ?? false
+  }
+}

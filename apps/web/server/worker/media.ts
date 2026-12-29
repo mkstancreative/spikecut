@@ -6,7 +6,7 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
 import { supabaseAdmin } from '../supabase.js'
-import { mediaDir, SOURCE_TTL_MS, tools, ytdlpAuthArgs } from './config.js'
+import { friendlyYtdlpError, mediaDir, SOURCE_TTL_MS, tools, ytdlpAuthArgs, ytdlpNetworkArgs } from './config.js'
 import { run } from './exec.js'
 
 export type Word = { start: number; end: number; text: string }
@@ -23,15 +23,27 @@ export type ProgressFn = (pct: number, detail?: string) => void
  * yt-dlp downloads video and audio as separate files and reports each 0→100%,
  * so we fold them into one overall percentage.
  */
-export async function downloadSource(url: string, streamId: string, onProgress?: ProgressFn, signal?: AbortSignal) {
+export async function downloadSource(
+  url: string,
+  streamId: string,
+  onProgress?: ProgressFn,
+  signal?: AbortSignal,
+  onTitle?: (title: string) => void,
+) {
   const out = await sourcePath(streamId)
   if (existsSync(out)) return out
   let parts = 1
-  let part = -1
+  let part = 0
+  let lastPct = 0
   await run(
     tools.ytdlp,
     [
       ...ytdlpAuthArgs(),
+      ...ytdlpNetworkArgs,
+      // Title and formats come from the same page fetch as the download, so no separate lookup is needed.
+      '--print', 'before_dl:SCINFO|%(format_id)s|%(title)s',
+      '--no-simulate',
+      '--progress',
       '--no-playlist',
       '--no-warnings',
       '--newline',
@@ -43,12 +55,20 @@ export async function downloadSource(url: string, streamId: string, onProgress?:
     ],
     {
       onStdout: (line) => {
-        const formats = line.match(/Downloading \d+ format\(s\): (\S+)/)
-        if (formats) parts = formats[1].split('+').length
-        if (line.includes('[download] Destination:')) part++
+        const info = line.match(/^SCINFO\|([^|]*)\|(.*)$/)
+        if (info) {
+          parts = Math.max(1, info[1].split('+').length)
+          const title = info[2].trim()
+          if (title && title !== 'NA') onTitle?.(title.slice(0, 200))
+          return
+        }
         const m = line.match(/^SC\|\s*([\d.]+)%\|\s*(\S+)\|\s*(\S+)/)
         if (m) {
-          const overall = ((Math.max(0, part) + Number(m[1]) / 100) / parts) * 100
+          // Video and audio each report 0→100%; a drop back to the start means the next part began.
+          const pct = Number(m[1])
+          if (pct + 50 < lastPct && part < parts - 1) part++
+          lastPct = pct
+          const overall = ((part + pct / 100) / parts) * 100
           const speed = m[2].includes('N/A') ? '' : ` · ${m[2]}`
           const eta = /^\d/.test(m[3]) ? ` · ${m[3]} left` : ''
           onProgress?.(Math.min(100, overall), `${speed}${eta}`)
@@ -58,7 +78,7 @@ export async function downloadSource(url: string, streamId: string, onProgress?:
     },
   ).catch(async (e) => {
     await rm(out, { force: true })
-    throw e
+    throw friendlyYtdlpError(e)
   })
   onProgress?.(100)
   return out
@@ -95,12 +115,6 @@ export async function fetchUpload(storagePath: string, streamId: string, onProgr
   return out
 }
 
-/** A post's title (or caption) without downloading it — also fails fast on private or removed posts. */
-export async function probeTitle(url: string): Promise<string | null> {
-  const out = await run(tools.ytdlp, [...ytdlpAuthArgs(), '--no-playlist', '--no-warnings', '--skip-download', '--print', '%(title)s', url])
-  const title = out.trim().split('\n')[0]?.trim()
-  return title && title !== 'NA' ? title.slice(0, 200) : null
-}
 
 /** 16 kHz mono WAV — what whisper.cpp wants, and easy to measure loudness from. */
 export async function extractAudio(video: string, outDir: string, signal?: AbortSignal) {
