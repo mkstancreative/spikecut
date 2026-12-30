@@ -13,6 +13,7 @@ import {
 } from './billing.js'
 import { queueRender } from './clips.js'
 import { PREVIEW_PAD, removePreviews, type Preview } from './worker/preview.js'
+import { DOWNLOAD_TTL_MS, downloadFilename } from './worker/download.js'
 import { TRIM_MAX_SECONDS, TRIM_MIN_SECONDS } from '../src/lib/trim.js'
 import { addCreator, refreshCreators, removeCreator, type CreatorRow } from './creators.js'
 import { MissingEnvError, serverEnv } from './env.js'
@@ -479,6 +480,86 @@ app.post('/streams/:id/cartoonify', async (c) => {
     sourceStreamId: stream.id,
   })
   return c.json({ id })
+})
+
+// ── HD downloads
+// A creator's video is fetched in 1080p by the worker and kept for 24 hours; your own uploads are already stored.
+
+type DownloadStatus = { status: 'queued' | 'running' | 'done' | 'failed'; progress: number; message: string | null; url?: string; jobId?: string }
+
+async function signedDownload(bucket: 'clips' | 'uploads', path: string, title: string | null) {
+  const { data, error } = await supabaseAdmin().storage.from(bucket).createSignedUrl(path, 60 * 60, { download: downloadFilename(title) })
+  if (error) throw error
+  return data.signedUrl
+}
+
+app.post('/streams/:id/download', async (c) => {
+  const user = await requireUser(c)
+  const db = supabaseAdmin()
+  const { data: stream, error } = await db
+    .from('streams')
+    .select('id, workspace_id, role, status, title, source_path')
+    .eq('id', c.req.param('id'))
+    .maybeSingle()
+  if (error) throw error
+  if (!stream || stream.role !== 'source') throw new BillingError('Video not found', 404)
+  await requireMember(user.id, stream.workspace_id)
+  await requireActivePlan(stream.workspace_id)
+  if (stream.status === 'live' || stream.status === 'upcoming') throw new BillingError('Wait for the stream to finish first')
+
+  if (stream.source_path) {
+    return c.json<DownloadStatus>({ status: 'done', progress: 100, message: null, url: await signedDownload('uploads', stream.source_path, stream.title) })
+  }
+
+  // Reuse a download that's under way, or one finished recently enough to still be stored.
+  const { data: last } = await db
+    .from('jobs')
+    .select('id, status, progress, message, payload, finished_at')
+    .eq('type', 'download')
+    .eq('payload->>downloadStreamId', stream.id)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  if (last && (last.status === 'queued' || last.status === 'running')) {
+    return c.json<DownloadStatus>({ status: last.status, progress: last.progress, message: last.message, jobId: last.id })
+  }
+  const path = (last?.payload as { path?: string } | undefined)?.path
+  const fresh = last?.status === 'done' && path && last.finished_at && Date.now() - new Date(last.finished_at).getTime() < DOWNLOAD_TTL_MS - 60 * 60 * 1000
+  if (fresh) {
+    const url = await signedDownload('clips', path, stream.title).catch(() => null)
+    if (url) return c.json<DownloadStatus>({ status: 'done', progress: 100, message: null, url })
+  }
+
+  const { data: job, error: jobErr } = await db
+    .from('jobs')
+    .insert({ workspace_id: stream.workspace_id, type: 'download', payload: { downloadStreamId: stream.id } })
+    .select('id')
+    .single()
+  if (jobErr?.code === '23514') {
+    console.error('[download] the jobs table needs supabase/migrations/0010_downloads.sql applied')
+    throw new BillingError('HD downloads aren’t switched on yet — the database needs an update (migration 0010). Please try again later.', 503)
+  }
+  if (jobErr) throw jobErr
+  return c.json<DownloadStatus>({ status: 'queued', progress: 0, message: 'Waiting for the worker', jobId: job.id })
+})
+
+app.get('/downloads/:jobId', async (c) => {
+  const user = await requireUser(c)
+  const db = supabaseAdmin()
+  const { data: job, error } = await db
+    .from('jobs')
+    .select('id, workspace_id, type, status, progress, message, payload')
+    .eq('id', c.req.param('jobId'))
+    .maybeSingle()
+  if (error) throw error
+  if (!job || job.type !== 'download') throw new BillingError('Download not found', 404)
+  await requireMember(user.id, job.workspace_id)
+  const payload = job.payload as { downloadStreamId: string; path?: string }
+  if (job.status !== 'done' || !payload.path) {
+    return c.json<DownloadStatus>({ status: job.status === 'done' ? 'running' : job.status, progress: job.progress, message: job.message, jobId: job.id })
+  }
+  const { data: stream } = await db.from('streams').select('title').eq('id', payload.downloadStreamId).maybeSingle()
+  return c.json<DownloadStatus>({ status: 'done', progress: 100, message: null, url: await signedDownload('clips', payload.path, stream?.title ?? null) })
 })
 
 // Try a failed cartoon again, with the same style unless another is given. Credits were refunded on failure.

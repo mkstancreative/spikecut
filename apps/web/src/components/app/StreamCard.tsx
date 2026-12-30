@@ -5,12 +5,12 @@ import { formatDuration, getPlatformMeta, timeAgo, type Creator, type Stream } f
 
 const kindLabel: Record<Stream['kind'], string> = { live: 'Live', vod: 'Past stream', upload: 'Video' }
 
-/** `children` (e.g. action buttons) render under the card, outside its link. */
-export function StreamCard({ stream, creator, children }: { stream: Stream; creator?: Creator; children?: ReactNode }) {
+/** `children` (e.g. action buttons) render under the card, and `corner` over the thumbnail's top-right — both outside its link. */
+export function StreamCard({ stream, creator, corner, children }: { stream: Stream; creator?: Creator; corner?: ReactNode; children?: ReactNode }) {
   const live = stream.status === 'live'
   const meta = getPlatformMeta(stream.platform)
   return (
-    <div className="card flex h-full flex-col overflow-hidden transition-colors hover:border-white/20">
+    <div className="card relative flex h-full flex-col overflow-hidden transition-colors hover:border-white/20">
       <a href={stream.url} target="_blank" rel="noreferrer" className="group block flex-1">
         <div className="relative aspect-video bg-ink-850">
           {stream.thumbnail_url && (
@@ -47,6 +47,7 @@ export function StreamCard({ stream, creator, children }: { stream: Stream; crea
           </p>
         </div>
       </a>
+      {corner && <div className="absolute top-2 right-2">{corner}</div>}
       {children && <div className="px-3.5 pb-3.5">{children}</div>}
     </div>
   )

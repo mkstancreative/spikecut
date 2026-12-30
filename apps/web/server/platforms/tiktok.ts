@@ -1,5 +1,5 @@
 import { run } from '../worker/exec.js'
-import { tools, ytdlpAuthArgs, ytdlpNetworkArgs } from '../worker/config.js'
+import { NETWORK_ERROR, tools, ytdlpAuthArgs, ytdlpNetworkArgs } from '../worker/config.js'
 import { PlatformError, type ResolvedChannel, type StreamSnapshot } from './types.js'
 
 // TikTok has no public API for other people's videos, so profiles are read with yt-dlp (needs the binary on this host).
@@ -36,7 +36,7 @@ async function list(target: string, limit: number): Promise<Profile> {
     { signal: AbortSignal.timeout(180_000) },
   ).catch((e: Error) => {
     if (/ENOENT/.test(e.message)) throw new PlatformError('TikTok watching needs yt-dlp on the server')
-    if (/timed out|timeout|cancelled|Failed to resolve|TransportError|Connection(Error| reset| aborted)/i.test(e.message)) {
+    if (NETWORK_ERROR.test(e.message)) {
       throw new PlatformError('TikTok isn’t responding — we’ll keep trying', { cause: e, transient: true })
     }
     throw new PlatformError(`TikTok: ${e.message.split('ERROR: ').at(-1)?.slice(0, 200) ?? 'lookup failed'}`, { cause: e })

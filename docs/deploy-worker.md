@@ -44,6 +44,7 @@ Set these on the host. The values are the same as in `apps/web/.env.local`.
 | `FAL_KEY` | AI cartoon styles |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Posting to YouTube |
 | `META_APP_ID`, `META_APP_SECRET`, `META_GRAPH_VERSION`, `META_LOGIN_CONFIG_ID` | Posting to Instagram / Facebook, Instagram creators |
+| `INSTAGRAM_LOOKUP_ACCOUNT` | The @username of SpikeCut's own Instagram professional account, used to watch Instagram creators for workspaces that haven't connected one |
 | `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET` | Posting to TikTok |
 | `YTDLP_COOKIES_B64` | Only if YouTube blocks the server ("confirm you're not a bot"), see below |
 

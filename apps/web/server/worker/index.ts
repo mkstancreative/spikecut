@@ -15,11 +15,12 @@ import { mediaDir, MAX_SOURCE_SECONDS, tools } from './config.js'
 import { cleanupSources, downloadSource, extractAudio, fetchUpload, loudness, probeDuration, transcribe, type ProgressFn } from './media.js'
 import { cartoonify, failCartoon, type CartoonJob } from './cartoon.js'
 import { makePreview, previewPath, previewWindow, removePreviews, sweepOrphanPreviews, wordsBetween } from './preview.js'
+import { downloadPath, sweepDownloads, uploadDownload } from './download.js'
 import { publishDue } from './publisher.js'
 import { renderClip } from './render.js'
 import { findMoments } from './scoring.js'
 
-type Job = { id: string; workspace_id: string; type: 'analyze' | 'render' | 'cartoonify'; payload: Record<string, string>; attempts: number }
+type Job = { id: string; workspace_id: string; type: 'analyze' | 'render' | 'cartoonify' | 'download'; payload: Record<string, string>; attempts: number }
 
 const WORKER_ID = `${hostname()}-${process.pid}`
 const IDLE_MS = 3000
@@ -256,6 +257,19 @@ async function render(job: Job) {
 
 // ── Loop
 
+/** HD download: fetch the video in 1080p (or reuse the cached copy) and store it for the browser to save. */
+async function download(job: Job) {
+  const streamId = job.payload.downloadStreamId
+  const { data: stream } = await db.from('streams').select('id, workspace_id, url, source_path').eq('id', streamId).maybeSingle()
+  if (!stream) throw new Error('Video no longer exists')
+  await progress(job.id, 1, 'Downloading in HD · 0%', true)
+  const file = await getSource(stream, (p, detail = '') => progress(job.id, Math.max(1, p * 0.9), `Downloading in HD · ${Math.round(p)}%${detail}`))
+  await progress(job.id, 92, 'Getting your download ready', true)
+  const path = downloadPath(stream.workspace_id, stream.id)
+  await uploadDownload(file, path)
+  await db.from('jobs').update({ payload: { ...job.payload, path } }).eq('id', job.id)
+}
+
 async function fail(job: Job, e: unknown) {
   if (e instanceof JobCancelled) {
     if (job.type === 'analyze') await setStream(job.payload.streamId, 'none', 'Stopped')
@@ -296,6 +310,7 @@ async function runOne(): Promise<boolean> {
   try {
     if (job.type === 'analyze') await analyze(job, controller.signal)
     else if (job.type === 'cartoonify') await cartoonify(job as unknown as CartoonJob, progress)
+    else if (job.type === 'download') await download(job)
     else await render(job)
     await db.from('jobs').update({ status: 'done', progress: 100, finished_at: new Date().toISOString() }).eq('id', job.id).eq('status', 'running')
     console.log(`[worker] ${job.type} ${job.id} done in ${Math.round((Date.now() - started) / 1000)}s`)
@@ -325,6 +340,7 @@ async function main() {
         if (Date.now() - lastSweep > 6 * 60 * 60 * 1000) {
           lastSweep = Date.now()
           await sweepOrphanPreviews().catch((e) => console.error('[preview] sweep:', (e as Error).message))
+          await sweepDownloads().catch((e) => console.error('[download] sweep:', (e as Error).message))
         }
         lastCleanup = Date.now()
       }

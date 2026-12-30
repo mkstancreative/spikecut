@@ -22,7 +22,7 @@ export function enabledPlatforms(): Platform[] {
   return [youtubeEnabled() && 'youtube', twitchEnabled() && 'twitch', 'tiktok', metaEnabled() && 'instagram'].filter(Boolean) as Platform[]
 }
 
-/** Instagram lookups go through the workspace's own connected account, so they're per workspace. */
+/** Instagram lookups may use the workspace's own connected account, so they're grouped per workspace. */
 export const perWorkspace = (platform: Platform) => platform === 'instagram'
 
 export async function resolveChannel(input: string, workspaceId?: string): Promise<ResolvedChannel> {

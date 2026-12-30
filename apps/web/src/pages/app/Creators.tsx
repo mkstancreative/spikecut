@@ -1,4 +1,4 @@
-import { AlertTriangle, ExternalLink, Plus, RefreshCw, Sparkles, Trash2, Users, Wand2 } from 'lucide-react'
+import { AlertTriangle, Download, ExternalLink, LoaderCircle, Plus, RefreshCw, Sparkles, Trash2, Users, Wand2 } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { EmptyState } from '@/components/app/EmptyState'
@@ -11,6 +11,7 @@ import { MAX_CARTOON_SECONDS } from '@/lib/animatePresets'
 import { useClipActions } from '@/lib/clips'
 import { cn } from '@/lib/cn'
 import { getPlatformMeta, timeAgo, useCreatorActions, useCreators, useStreams, type Creator, type Stream } from '@/lib/creators'
+import { useVideoDownload } from '@/lib/downloads'
 import { useEntitlements, useWorkspace } from '@/lib/workspace'
 
 function CreatorCard({ creator, onRemove, onRefresh, busy }: { creator: Creator; onRemove: () => void; onRefresh: () => void; busy: boolean }) {
@@ -103,6 +104,55 @@ function VideoActions({ stream, onFind, finding, onCartoonify }: { stream: Strea
   )
 }
 
+/** Saves the video in HD (1080p where the source has it); sits on the thumbnail's corner. */
+function DownloadButton({ stream, dl }: { stream: Stream; dl: ReturnType<typeof useVideoDownload> }) {
+  const unavailable = stream.status === 'live' || stream.status === 'upcoming'
+  if (unavailable) return null
+  const label = dl.working ? (dl.message ?? 'Preparing your download') : 'Download in HD'
+  return (
+    <button
+      type="button"
+      onClick={dl.start}
+      disabled={dl.working}
+      title={label}
+      aria-label={label}
+      className="inline-flex h-8 min-w-8 items-center justify-center gap-1 rounded-lg bg-black/65 px-2 text-white backdrop-blur-sm transition hover:bg-black/85 focus-visible:outline-2 focus-visible:outline-signal disabled:cursor-wait"
+    >
+      {dl.working ? (
+        <>
+          <LoaderCircle className="size-4 animate-spin" />
+          {dl.progress != null && <span className="font-mono text-[11px]">{dl.progress}%</span>}
+        </>
+      ) : (
+        <Download className="size-4" />
+      )}
+    </button>
+  )
+}
+
+/** A creator's video with its actions: find moments, cartoonify, and an HD download on the thumbnail. */
+function LatestVideo({
+  stream,
+  creator,
+  finding,
+  onFind,
+  onCartoonify,
+}: {
+  stream: Stream
+  creator?: Creator
+  finding: boolean
+  onFind: () => void
+  onCartoonify: () => void
+}) {
+  const dl = useVideoDownload(stream.id)
+  return (
+    <StreamCard stream={stream} creator={creator} corner={<DownloadButton stream={stream} dl={dl} />}>
+      <VideoActions stream={stream} finding={finding} onFind={onFind} onCartoonify={onCartoonify} />
+      {dl.error && <p className="mt-2 text-xs text-cut">{dl.error}</p>}
+    </StreamCard>
+  )
+}
+
 export default function Creators() {
   const workspace = useWorkspace()
   const wsId = workspace.data?.id
@@ -177,14 +227,13 @@ export default function Creators() {
             <ul className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
               {recent.data.map((s) => (
                 <li key={s.id}>
-                  <StreamCard stream={s} creator={byId.get(s.creator_id)}>
-                    <VideoActions
-                      stream={s}
-                      finding={analyze.isPending && analyze.variables === s.id}
-                      onFind={() => analyze.mutate(s.id, { onSuccess: () => navigate(`/app/clips?video=${s.id}`) })}
-                      onCartoonify={() => navigate(`/app/animate?video=${s.id}`)}
-                    />
-                  </StreamCard>
+                  <LatestVideo
+                    stream={s}
+                    creator={byId.get(s.creator_id)}
+                    finding={analyze.isPending && analyze.variables === s.id}
+                    onFind={() => analyze.mutate(s.id, { onSuccess: () => navigate(`/app/clips?video=${s.id}`) })}
+                    onCartoonify={() => navigate(`/app/animate?video=${s.id}`)}
+                  />
                 </li>
               ))}
             </ul>

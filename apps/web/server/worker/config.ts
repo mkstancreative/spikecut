@@ -46,9 +46,16 @@ export function ytdlpAuthArgs(): string[] {
 // default. Wait longer per request, but retry only a few times so a dead connection fails in minutes, not ten.
 export const ytdlpNetworkArgs = ['--socket-timeout', '45', '--retries', '3', '--fragment-retries', '3', '--extractor-retries', '3']
 
+/**
+ * yt-dlp errors that mean the connection failed rather than the video: timeouts, DNS, resets, and the site
+ * hanging up mid-handshake (SSL "EOF occurred", "Remote end closed").
+ */
+export const NETWORK_ERROR =
+  /timed out|timeout|cancelled|Failed to resolve|TransportError|Connection(Error| reset| aborted| broken)|Giving up after|SSL|EOF occurred|Remote end closed|IncompleteRead|Network is unreachable/i
+
 /** Turn yt-dlp's network failures into one plain message; other errors pass through unchanged. */
 export function friendlyYtdlpError(e: Error, site = 'The video site'): Error {
-  if (/timed out|timeout|Failed to resolve|TransportError|Connection(Error| reset| aborted)|Giving up after/i.test(e.message)) {
+  if (NETWORK_ERROR.test(e.message)) {
     return new Error(`${site} didn’t respond in time — check your connection and press Retry`, { cause: e })
   }
   return e

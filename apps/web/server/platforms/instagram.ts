@@ -3,8 +3,10 @@ import { supabaseAdmin } from '../supabase.js'
 import { PlatformError, type ResolvedChannel, type StreamSnapshot } from './types.js'
 
 /**
- * Instagram creators are read through Business Discovery, using an Instagram professional account the workspace
- * has connected on the Accounts page. Only business/creator profiles can be looked up this way.
+ * Instagram creators are read through Business Discovery, which needs the token of *some* Instagram professional
+ * account. We use the workspace's own connected account when it has one; otherwise SpikeCut's lookup account —
+ * an Instagram account the operator connected in SpikeCut and named in INSTAGRAM_LOOKUP_ACCOUNT — so users can
+ * watch Instagram creators without connecting any social account. Only business/creator profiles can be looked up.
  */
 
 const version = () => process.env.META_GRAPH_VERSION?.trim() || 'v23.0'
@@ -21,21 +23,37 @@ export function parseInstagram(input: string): string | null {
   }
 }
 
-async function lookupAccount(workspaceId: string) {
-  const { data, error } = await supabaseAdmin()
-    .from('social_accounts')
-    .select('external_id, access_token_enc')
-    .eq('workspace_id', workspaceId)
-    .eq('platform', 'instagram')
-    .eq('status', 'active')
-    .limit(1)
-    .maybeSingle()
+/** INSTAGRAM_LOOKUP_ACCOUNT: the @username (or Instagram account id) of SpikeCut's own lookup account. */
+const lookupAccountName = () => process.env.INSTAGRAM_LOOKUP_ACCOUNT?.trim().replace(/^@/, '').toLowerCase() || null
+
+type AccountRow = { external_id: string; access_token_enc: string | null }
+
+async function activeInstagram(filter: { workspaceId?: string; name?: string }): Promise<AccountRow | null> {
+  let q = supabaseAdmin().from('social_accounts').select('external_id, access_token_enc').eq('platform', 'instagram').eq('status', 'active')
+  if (filter.workspaceId) q = q.eq('workspace_id', filter.workspaceId)
+  if (filter.name) q = /^\d+$/.test(filter.name) ? q.eq('external_id', filter.name) : q.ilike('handle', `@${filter.name}`)
+  const { data, error } = await q.order('updated_at', { ascending: false }).limit(1).maybeSingle()
   if (error) throw error
-  const token = await decrypt(data?.access_token_enc)
-  if (!data || !token) {
-    throw new PlatformError('Connect an Instagram professional account on the Accounts page first — SpikeCut uses it to watch Instagram creators')
-  }
-  return { igId: data.external_id as string, token }
+  return data
+}
+
+async function lookupAccount(workspaceId: string) {
+  // The workspace's own account first (spreads Instagram's rate limits), then SpikeCut's lookup account.
+  const own = await activeInstagram({ workspaceId })
+  const ownToken = await decrypt(own?.access_token_enc)
+  if (own && ownToken) return { igId: own.external_id, token: ownToken }
+
+  const name = lookupAccountName()
+  const shared = name ? await activeInstagram({ name }) : null
+  const sharedToken = await decrypt(shared?.access_token_enc)
+  if (shared && sharedToken) return { igId: shared.external_id, token: sharedToken }
+
+  if (name) console.error(`[instagram] lookup account @${name} isn't connected (or needs reconnecting) — connect it on the Accounts page`)
+  throw new PlatformError(
+    name
+      ? 'Instagram creators are temporarily unavailable — please try again later'
+      : 'Watching Instagram creators isn’t switched on yet. You can connect your own Instagram professional account on the Accounts page to use it now.',
+  )
 }
 
 type Media = {
